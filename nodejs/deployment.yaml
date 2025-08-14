@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-crud-app
+  labels:
+    app: redis-crud-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-crud-app
+  template:
+    metadata:
+      labels:
+        app: redis-crud-app
+    spec:
+      containers:
+        - name: redis-crud-app
+          image: quay.io/tonyfieit75/redis-crud-app:s390x-3
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: redis-auth-secret
+                  key: requirepass.conf
+          resources:
+            limits:
+              memory: "256Mi"
+              cpu: "250m"
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+

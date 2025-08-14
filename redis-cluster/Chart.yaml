@@ -1,0 +1,18 @@
+apiVersion: v2
+appVersion: 0.16.0
+description: Provides easy redis setup definitions for Kubernetes services, and deployment.
+home: https://github.com/tonyfieit75/z-redis-operator
+icon: https://github.com/tonyfieit75/z-redis-operator/raw/master/static/redis-operator-logo.svg
+keywords:
+- operator
+- redis
+- kubernetes
+- openshift
+- redis-exporter
+maintainers:
+- name: Tony
+name: redis-cluster
+sources:
+- https://github.com/tonyfieit75/z-redis-operator
+type: application
+version: 0.16.0

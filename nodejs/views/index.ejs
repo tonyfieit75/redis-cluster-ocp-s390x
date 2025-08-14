@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Redis Cluster CRUD</title>
+</head>
+<body>
+  <h1>Redis User Records</h1>
+  <form method="POST" action="/create">
+    <h3>Create User</h3>
+    <input name="id" placeholder="ID" required />
+    <input name="name" placeholder="Name" required />
+    <input name="email" placeholder="Email" required />
+    <input name="city" placeholder="City" required />
+    <button type="submit">Create</button>
+  </form>
+
+  <hr>
+  <h2>All Users</h2>
+  <% records.forEach(user => { %>
+    <form method="POST" action="/update/<%= user.id %>">
+      <input name="name" value="<%= user.name %>" />
+      <input name="email" value="<%= user.email %>" />
+      <input name="city" value="<%= user.city %>" />
+      <button type="submit">Update</button>
+    </form>
+    <form method="POST" action="/delete/<%= user.id %>" style="margin-bottom: 20px;">
+      <button type="submit">Delete</button>
+    </form>
+  <% }) %>
+
+  <hr>
+  <a href="/seed">🔁 Seed 20 Users</a>
+</body>
+</html>
+

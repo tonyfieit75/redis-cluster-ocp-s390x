@@ -1,0 +1,124 @@
+{{- /* File: templates/redis-cluster.yaml */ -}}
+{{- $vals := .Values | toJson | fromJson -}}
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisCluster
+metadata:
+  name: {{ $vals.redisCluster.name | default .Release.Name }}
+  labels: {{- include "common.labels" . | nindent 4 }}
+spec:
+  # --- Core cluster settings ---
+  clusterSize: {{ required "redisCluster.clusterSize is required" $vals.redisCluster.clusterSize }}
+  persistenceEnabled: {{ default false $vals.redisCluster.persistenceEnabled }}
+  clusterVersion: {{ required "redisCluster.clusterVersion is required" $vals.redisCluster.clusterVersion }}
+
+  # --- Leader role (masters) ---
+  redisLeader:
+    {{- /* Safe: role props via helper */ -}}
+    {{- include "redis.role" (dig "redisCluster" "leader" (dict) $vals) | nindent 4 }}
+    replicas: {{ dig "redisCluster" "leader" "replicas" 1 $vals }}
+    {{- if and $vals.externalConfig (hasKey $vals.externalConfig "enabled") $vals.externalConfig.enabled }}
+    redisConfig:
+      additionalRedisConfig: {{ $vals.externalConfig.name | quote }}
+    {{- end }}
+
+  # --- Follower role (replicas) ---
+  redisFollower:
+    {{- include "redis.role" (dig "redisCluster" "follower" (dict) $vals) | nindent 4 }}
+    replicas: {{ dig "redisCluster" "follower" "replicas" 2 $vals }}
+    {{- if and $vals.externalConfig (hasKey $vals.externalConfig "enabled") $vals.externalConfig.enabled }}
+    redisConfig:
+      additionalRedisConfig: {{ $vals.externalConfig.name | quote }}
+    {{- end }}
+
+  # --- Exporter (optional) ---
+{{- if $vals.redisExporter }}
+{{- $expEnabled := dig "redisExporter" "enabled" false $vals }}
+  redisExporter:
+    enabled: {{ if $expEnabled }}true{{ else }}false{{ end }}
+    image: "{{ default "oliver006/redis_exporter" $vals.redisExporter.image }}:{{ default "latest" $vals.redisExporter.tag }}"
+    imagePullPolicy: "{{ default "IfNotPresent" $vals.redisExporter.imagePullPolicy }}"
+    {{- if $vals.redisExporter.resources }}
+    resources: {{ toYaml $vals.redisExporter.resources | nindent 6 }}
+    {{- end }}
+    {{- if $vals.redisExporter.env }}
+    env: {{ toYaml $vals.redisExporter.env | nindent 6 }}
+    {{- end }}
+{{- end }}
+
+  # --- Kubernetes runtime config ---
+  kubernetesConfig:
+    image: "{{ required "redisCluster.image is required" $vals.redisCluster.image }}:{{ required "redisCluster.tag is required" $vals.redisCluster.tag }}"
+    imagePullPolicy: "{{ default "IfNotPresent" $vals.redisCluster.imagePullPolicy }}"
+    {{- if $vals.redisCluster.imagePullSecrets }}
+    imagePullSecrets: {{ toYaml $vals.redisCluster.imagePullSecrets | nindent 4 }}
+    {{- end }}
+    {{- if $vals.redisCluster.resources }}
+    resources: {{ toYaml $vals.redisCluster.resources | nindent 6 }}
+    {{- end }}
+    {{- if and $vals.redisCluster.redisSecret $vals.redisCluster.redisSecret.secretName $vals.redisCluster.redisSecret.secretKey }}
+    redisSecret:
+      name: {{ $vals.redisCluster.redisSecret.secretName | quote }}
+      key: {{ $vals.redisCluster.redisSecret.secretKey | quote }}
+    {{- end }}
+    {{- if $vals.redisCluster.minReadySeconds }}
+    minReadySeconds: {{ $vals.redisCluster.minReadySeconds }}
+    {{- end }}
+
+  # --- Storage ---
+  {{- if $vals.storageSpec }}
+  storage: {{ toYaml $vals.storageSpec | nindent 4 }}
+  {{- end }}
+
+  # --- Priority class ---
+  {{- if and $vals.priorityClassName (ne $vals.priorityClassName "") }}
+  priorityClassName: "{{ $vals.priorityClassName }}"
+  {{- end }}
+
+  # --- Pod security context ---
+  {{- if $vals.podSecurityContext }}
+  podSecurityContext: {{ toYaml $vals.podSecurityContext | nindent 4 }}
+  {{- end }}
+
+  # --- TLS (optional) ---
+  {{- if and $vals.TLS $vals.TLS.ca $vals.TLS.cert $vals.TLS.key $vals.TLS.secret $vals.TLS.secret.secretName }}
+  TLS:
+    ca: {{ $vals.TLS.ca | quote }}
+    cert: {{ $vals.TLS.cert | quote }}
+    key: {{ $vals.TLS.key | quote }}
+    secret:
+      secretName: {{ $vals.TLS.secret.secretName | quote }}
+  {{- end }}
+
+  # --- ACL (optional) ---
+  {{- if and $vals.acl $vals.acl.secret $vals.acl.secret.secretName }}
+  acl:
+    secret:
+      secretName: {{ $vals.acl.secret.secretName | quote }}
+  {{- end }}
+
+  # --- Sidecars (optional) ---
+  {{- if and $vals.sidecars (ne $vals.sidecars.name "") (ne $vals.sidecars.image "") }}
+  sidecars: {{ include "sidecar.properties" . | nindent 4 }}
+  {{- end }}
+
+  # --- Init container (optional) ---
+  {{- if and $vals.initContainer $vals.initContainer.enabled (ne $vals.initContainer.image "") }}
+  initContainer: {{ include "initContainer.properties" . | nindent 4 }}
+  {{- end }}
+
+  # --- Extra env (optional) ---
+  {{- if $vals.env }}
+  env: {{ toYaml $vals.env | nindent 4 }}
+  {{- end }}
+
+  # --- ServiceAccount (optional) ---
+  {{- if and $vals.serviceAccountName (ne $vals.serviceAccountName "") }}
+  serviceAccountName: "{{ $vals.serviceAccountName }}"
+  {{- end }}
+
+  # --- Extra storage/volumes (optional) ---
+  {{- if $vals.storage }}
+  extraVolumeMounts: {{ toYaml $vals.storage.extraVolumeMounts | nindent 4 }}
+  extraVolumes: {{ toYaml $vals.storage.extraVolumes | nindent 4 }}
+  {{- end }}
+

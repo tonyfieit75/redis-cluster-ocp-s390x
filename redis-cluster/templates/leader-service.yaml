@@ -1,0 +1,36 @@
+{{- /* leader-service.yaml */ -}}
+{{- $vals := .Values | toJson | fromJson -}}
+{{- $ext := dig "externalService" (dict) $vals -}}
+{{- $extEnabled := and (hasKey $ext "enabled") $ext.enabled -}}
+{{- $leaderReplicas := dig "redisCluster" "leader" "replicas" 0 $vals | int -}}
+
+{{- if and (gt $leaderReplicas 0) $extEnabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $vals.redisCluster.name | default .Release.Name }}-leader-external-service
+  {{- if $ext.annotations }}
+  annotations:
+    {{- toYaml $ext.annotations | nindent 4 }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/name: {{ $vals.redisCluster.name | default .Release.Name }}
+    helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ $vals.redisCluster.name | default .Release.Name }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+    app.kubernetes.io/component: middleware
+spec:
+  type: {{ default "ClusterIP" $ext.serviceType }}
+  selector:
+    app: {{ $vals.redisCluster.name | default .Release.Name }}-leader
+    redis_setup_type: cluster
+    role: leader
+  ports:
+    - name: client
+      protocol: TCP
+      port: {{ default 6379 $ext.port }}
+      targetPort: 6379
+{{- end }}
+

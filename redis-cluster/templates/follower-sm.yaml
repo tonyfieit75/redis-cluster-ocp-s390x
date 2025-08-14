@@ -1,0 +1,45 @@
+{{- /* follower-sm.yaml */ -}}
+{{- $vals := .Values | toJson | fromJson -}}
+{{- $sm := dig "serviceMonitor" (dict) $vals -}}
+{{- $smEnabled := and (hasKey $sm "enabled") $sm.enabled -}}
+{{- $expEnabled := dig "redisExporter" "enabled" false $vals -}}
+{{- $followerReplicas := dig "redisCluster" "follower" "replicas" 0 $vals | int -}}
+
+{{- if and $smEnabled $expEnabled (gt $followerReplicas 0) }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $vals.redisCluster.name | default .Release.Name }}-follower-prometheus-monitoring
+  labels:
+    app.kubernetes.io/name: {{ $vals.redisCluster.name | default .Release.Name }}
+    helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ $vals.redisCluster.name | default .Release.Name }}
+    app.kubernetes.io/version: {{ .Chart.AppVersion }}
+    app.kubernetes.io/component: middleware
+{{- if $sm.labels }}
+{{ toYaml $sm.labels | nindent 4 }}
+{{- end }}
+{{- if $sm.annotations }}
+  annotations:
+{{ toYaml $sm.annotations | nindent 4 }}
+{{- end }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ $vals.redisCluster.name | default .Release.Name }}-follower
+      redis_setup_type: cluster
+      role: follower
+  endpoints:
+    - port: {{ default "redis-exporter" $sm.port }}
+{{- if $sm.interval }}
+      interval: {{ $sm.interval }}
+{{- end }}
+{{- if $sm.scrapeTimeout }}
+      scrapeTimeout: {{ $sm.scrapeTimeout }}
+{{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ default .Release.Namespace $sm.namespace }}
+{{- end }}
+

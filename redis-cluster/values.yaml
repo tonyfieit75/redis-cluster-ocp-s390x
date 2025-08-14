@@ -1,0 +1,259 @@
+redisCluster:
+  name: "redis-cluster"
+  clusterSize: 3                 # 3 masters
+  clusterVersion: v7
+  persistenceEnabled: true
+  image: quay.io/tonyfieit75/redis
+  tag: s390x-5-poc-auth
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: {}
+
+  # The chart will CREATE this Secret because secretValue is present.
+  # (Not used by the start command/probes anymore; auth comes from external config.)
+  redisSecret:
+    secretName: redis-auth-secret
+    secretKey: requirepass.conf
+    secretValue: "Snowball2025"
+
+  resources: {}
+  minReadySeconds: 0
+
+  leader:
+    replicas: 3
+    serviceType: ClusterIP
+    affinity: {}
+    tolerations: []
+    nodeSelector: null
+    securityContext: {}
+    pdb:
+      enabled: false
+      maxUnavailable: 1
+      minAvailable: 1
+    containerSpecOverride:
+      env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+      command:
+        - sh
+        - -c
+        - |
+          exec redis-server /etc/redis/redis.conf \
+            --include /etc/redis/external.conf.d/redis-additional.conf \
+            --cluster-announce-ip "${POD_IP}" \
+            --cluster-announce-port 6379 \
+            --cluster-announce-bus-port 16379
+      volumeMounts:
+        - name: redis-additional-config
+          mountPath: /etc/redis/external.conf.d
+          readOnly: true
+        # keep mounted if you still want the secret present (not required by command/probes)
+        - name: redis-password
+          mountPath: /etc/redis/secrets
+          readOnly: true
+      readinessProbe:
+        exec:
+          command:
+            - sh
+            - -c
+            - |
+              PASS="$(awk '/^requirepass[[:space:]]+/ {print $2}' /etc/redis/external.conf.d/redis-additional.conf)"; \
+              redis-cli -h 127.0.0.1 -p 6379 -a "$PASS" ping | grep -q PONG
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 3
+      livenessProbe:
+        exec:
+          command:
+            - sh
+            - -c
+            - |
+              PASS="$(awk '/^requirepass[[:space:]]+/ {print $2}' /etc/redis/external.conf.d/redis-additional.conf)"; \
+              redis-cli -h 127.0.0.1 -p 6379 -a "$PASS" ping | grep -q PONG
+        initialDelaySeconds: 15
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 5
+
+  follower:
+    replicas: 3
+    serviceType: ClusterIP
+    affinity: null
+    tolerations: []
+    nodeSelector: null
+    securityContext: {}
+    pdb:
+      enabled: false
+      maxUnavailable: 1
+      minAvailable: 1
+    containerSpecOverride:
+      env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+      command:
+        - sh
+        - -c
+        - |
+          exec redis-server /etc/redis/redis.conf \
+            --include /etc/redis/external.conf.d/redis-additional.conf \
+            --cluster-announce-ip "${POD_IP}" \
+            --cluster-announce-port 6379 \
+            --cluster-announce-bus-port 16379
+      volumeMounts:
+        - name: redis-additional-config
+          mountPath: /etc/redis/external.conf.d
+          readOnly: true
+        - name: redis-password
+          mountPath: /etc/redis/secrets
+          readOnly: true
+      readinessProbe:
+        exec:
+          command:
+            - sh
+            - -c
+            - |
+              PASS="$(awk '/^requirepass[[:space:]]+/ {print $2}' /etc/redis/external.conf.d/redis-additional.conf)"; \
+              redis-cli -h 127.0.0.1 -p 6379 -a "$PASS" ping | grep -q PONG
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 3
+      livenessProbe:
+        exec:
+          command:
+            - sh
+            - -c
+            - |
+              PASS="$(awk '/^requirepass[[:space:]]+/ {print $2}' /etc/redis/external.conf.d/redis-additional.conf)"; \
+              redis-cli -h 127.0.0.1 -p 6379 -a "$PASS" ping | grep -q PONG
+        initialDelaySeconds: 15
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 5
+
+labels: {}
+
+externalConfig:
+  enabled: true
+  name: redis-cluster-ext-config
+  mountPath: /etc/redis/external.conf.d
+
+# External Redis settings (keep nodes.conf relative; NOT /data)
+configMap:
+  name: redis-cluster-ext-config
+  key: redis-additional.conf
+  data: |
+    protected-mode yes
+    bind 0.0.0.0
+
+    # Auth for default user & cluster bus
+    requirepass Snowball2025
+    masterauth Snowball2025
+    # Optional ACL users
+    user default on >Snowball2025 ~* +@all
+    user appuser on >AppPass123 ~* +@all
+
+    # Cluster settings
+    cluster-enabled yes
+    cluster-config-file nodes.conf
+
+    tcp-keepalive 400
+    slowlog-max-len 158
+    stream-node-max-bytes 2048
+    appendonly yes
+
+extraVolumes:
+  - name: redis-additional-config
+    configMap:
+      name: redis-cluster-ext-config
+      items:
+        - key: redis-additional.conf
+          path: redis-additional.conf
+  - name: redis-password
+    secret:
+      secretName: redis-auth-secret
+      items:
+        - key: requirepass.conf
+          path: requirepass.conf
+
+externalService:
+  enabled: false
+  serviceType: LoadBalancer
+  port: 6379
+
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  namespace: z-redis-operator
+
+redisExporter:
+  enabled: true
+  image: quay.io/tonyfieit75/redis-exporter
+  tag: s390x-1
+  imagePullPolicy: IfNotPresent
+  resources: {}
+
+sidecars:
+  name: ""
+  image: ""
+  imagePullPolicy: "IfNotPresent"
+  resources:
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+  env: {}
+
+initContainer:
+  enabled: false
+  image: ""
+  imagePullPolicy: "IfNotPresent"
+  resources: {}
+  env: []
+  command: []
+  args: []
+
+priorityClassName: ""
+
+# PVC for data + a dedicated PVC for nodes.conf (nodeConf)
+storageSpec:
+  volumeClaimTemplate:
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 10Gi
+      # storageClassName: <your-sc>   # uncomment if needed
+  nodeConfVolume: true
+  nodeConfVolumeClaimTemplate:
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      resources:
+        requests:
+          storage: 1Gi
+      # storageClassName: <your-sc>   # uncomment if needed
+
+securityContext: {}   # as requested (no fsGroup)
+
+serviceAccountName: ""
+
+TLS:
+  ca: ca.key
+  cert: tls.crt
+  key: tls.key
+  secret:
+    secretName: ""
+
+acl:
+  secret:
+    secretName: ""
+
+env: []
+

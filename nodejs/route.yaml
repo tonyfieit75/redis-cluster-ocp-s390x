@@ -1,0 +1,14 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: redis-crud-app
+  namespace: redis-app
+spec:
+  to:
+    kind: Service
+    name: redis-crud-app
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+

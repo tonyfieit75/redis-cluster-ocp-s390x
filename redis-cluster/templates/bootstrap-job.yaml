@@ -1,0 +1,147 @@
+{{- /* templates/bootstrap-job.yaml (hostname-based, explicit auth via --user/-a, pre-clean nodes) */ -}}
+{{- $vals := .Values | toJson | fromJson -}}
+{{- $name := (default .Release.Name $vals.redisCluster.name) -}}
+{{- $leaders := (dig "redisCluster" "leader" "replicas" 3 $vals) | int -}}
+{{- $followers := (dig "redisCluster" "follower" "replicas" 3 $vals) | int -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-bootstrap" $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/instance: {{ $name }}
+    app.kubernetes.io/component: bootstrap
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-weight: "5"
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: {{ printf "%s:%s" $vals.redisCluster.image $vals.redisCluster.tag | quote }}
+          imagePullPolicy: {{ default "IfNotPresent" $vals.redisCluster.imagePullPolicy | quote }}
+          env:
+            - name: NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: CONF
+              value: "{{ default "/etc/redis/external.conf.d" $vals.externalConfig.mountPath }}/redis-additional.conf"
+            - name: NAME
+              value: "{{ $name }}"
+            - name: L
+              value: "{{ $leaders }}"
+            - name: F
+              value: "{{ $followers }}"
+            - name: PASS_FALLBACK
+              value: "{{ dig "redisCluster" "redisSecret" "secretValue" "" $vals }}"
+          command: ["sh", "-lc"]
+          args:
+            - |
+              set -Eeuo pipefail
+              echo "[bootstrap] starting… ns=$NAMESPACE name=$NAME L=$L F=$F"
+
+              # Read password from external config (preferred), else fallback
+              if [ -f "$CONF" ]; then
+                PASS_DEFAULT="$(awk '/^[[:space:]]*requirepass[[:space:]]+/ {print $2; exit}' "$CONF" || true)"
+              else
+                PASS_DEFAULT=""
+              fi
+              PASS="${PASS_DEFAULT:-${PASS_FALLBACK:-}}"
+              if [ -z "${PASS:-}" ]; then
+                echo "[bootstrap] ERROR: no password found in $CONF and no PASS_FALLBACK provided" >&2
+                exit 1
+              fi
+              echo "[bootstrap] will auth as user=default (using --user/-a for every redis-cli call)"
+
+              # Wrapper so every redis-cli call includes auth
+              rc() { redis-cli --user default -a "$PASS" "$@"; }
+
+              # Build hostnames (let redis-cli resolve them)
+              build_hosts() {
+                local hosts=""; local i
+                i=0; while [ "$i" -lt "$L" ]; do hosts="$hosts ${NAME}-leader-$i.${NAME}-leader-headless.${NAMESPACE}.svc:6379"; i=$((i+1)); done
+                i=0; while [ "$i" -lt "$F" ]; do hosts="$hosts ${NAME}-follower-$i.${NAME}-follower-headless.${NAMESPACE}.svc:6379"; i=$((i+1)); done
+                echo "$hosts"
+              }
+              set -f; set -- $(build_hosts); set +f
+              echo "[bootstrap] hosts: $*"
+
+              # Wait up to 15m for every node to answer PING (with auth)
+              echo "[bootstrap] waiting for nodes to answer PING…"
+              need=$#; tries=0
+              while :; do
+                ok=0
+                for hp in "$@"; do
+                  h="${hp%:*}"; p="${hp##*:}"
+                  if rc -h "$h" -p "$p" PING >/dev/null 2>&1; then ok=$((ok+1)); fi
+                done
+                echo "[bootstrap] PING ok=$ok/$need (try=$tries)"
+                [ "$ok" -eq "$need" ] && break
+                tries=$((tries+1))
+                [ "$tries" -ge 900 ] && { echo "[bootstrap] ERROR: not all nodes responded to PING in time" >&2; exit 1; }
+                sleep 1
+              done
+
+              # ---- PRE-CLEAN: ensure every node is 'empty' for cluster create ----
+              echo "[bootstrap] pre-clean: CLUSTER RESET HARD + FLUSHALL on all nodes…"
+              for hp in "$@"; do
+                h="${hp%:*}"; p="${hp##*:}"
+                # Reset cluster metadata (rewrites nodes.conf, clears known nodes)
+                if ! rc -h "$h" -p "$p" CLUSTER RESET HARD >/dev/null 2>&1; then
+                  echo "[bootstrap] warn: CLUSTER RESET HARD failed on $h:$p (continuing)"
+                fi
+                # Wipe any data in db0
+                if ! rc -h "$h" -p "$p" FLUSHALL >/dev/null 2>&1; then
+                  echo "[bootstrap] warn: FLUSHALL failed on $h:$p (continuing)"
+                fi
+                # Verify db0 is empty (no 'db0:' line or keys=0)
+                ks="$(rc -h "$h" -p "$p" INFO keyspace | awk -F'[=,]' '/^db0:/ {print $2; exit}')"
+                if [ -n "${ks:-}" ] && [ "$ks" != "0" ]; then
+                  echo "[bootstrap] ERROR: $h:$p still has keys ($ks) after FLUSHALL" >&2
+                  exit 1
+                fi
+              done
+
+              # Idempotency: if already OK, exit cleanly
+              first="${1%:*}"; fport="${1##*:}"
+              if rc -h "$first" -p "$fport" cluster info 2>/dev/null | grep -q '^cluster_state:ok'; then
+                echo "[bootstrap] cluster already OK; nothing to do."
+                exit 0
+              fi
+
+              # replicas = 1 when total nodes >= 6 else 0
+              total="$#"; repl=0; [ "$total" -ge 6 ] && repl=1
+              echo "[bootstrap] creating cluster (total=$total, replicas=$repl)…"
+
+              # Create cluster with explicit auth
+              # shellcheck disable=SC2048,SC2086
+              if ! rc --cluster create $* --cluster-replicas "$repl" --cluster-yes; then
+                echo "[bootstrap] ERROR: cluster create failed" >&2
+                for hp in "$@"; do
+                  h="${hp%:*}"; p="${hp##*:}"
+                  echo "--- $h:$p INFO replication ---"
+                  rc -h "$h" -p "$p" INFO replication || true
+                  echo "--- $h:$p CLUSTER NODES ---"
+                  rc -h "$h" -p "$p" CLUSTER NODES || true
+                done
+                exit 1
+              fi
+
+              echo "[bootstrap] verifying cluster…"
+              rc -h "$first" -p "$fport" cluster info | grep -E 'cluster_state|cluster_known_nodes|cluster_slots_assigned' || true
+              echo "[bootstrap] done."
+          volumeMounts:
+            - name: ext-config
+              mountPath: /etc/redis/external.conf.d
+              readOnly: true
+      volumes:
+        - name: ext-config
+          configMap:
+            name: {{ default (printf "%s-ext-config" $name) (dig "externalConfig" "name" "" $vals) }}
+            optional: false
+
